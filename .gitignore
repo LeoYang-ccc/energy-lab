@@ -1,0 +1,6 @@
+*
+!/.gitignore
+!/README.md
+!/wind_match.py
+!/test_wind_match.py
+!/sample.csv
