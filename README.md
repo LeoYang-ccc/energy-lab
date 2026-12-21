@@ -24,8 +24,45 @@ error before any results are printed.
 
 For each hour, `used_kwh` is the smaller of wind energy and demand.
 Subtract it from wind to get `surplus_kwh` and from demand to get
-`deficit_kwh`. The model assumes no storage or losses and ignores
+`deficit_kwh`. The default model assumes no storage or losses and ignores
 within-hour variation. It does not assign surplus to export or curtailment.
+
+## Shift surplus to later hours
+
+Run the same synthetic series with a 40 kWh battery.
+
+```sh
+python wind_match.py sample.csv --capacity-kwh 40 --charge-efficiency 0.8 --discharge-efficiency 0.9
+```
+
+The final row is `total,225,5,60.6,70,14.4,15.6,40`. Direct use stays
+at 225 kWh. Hour 0 puts 16 kWh into storage from 20 kWh of surplus.
+Hour 2 delivers 14.4 kWh to demand, leaving 5.6 kWh unmet that hour.
+The battery ends full because the last two hours have surplus and no
+later demand. Of 300 kWh generated, 239.4 serve demand, 5 remain surplus,
+15.6 are lost and 40 remain stored.
+
+In Python, call `match_storage(source, capacity_kwh, charge_efficiency=1,
+discharge_efficiency=1)` with the same CSV stream as `match(source)`.
+Capacity must be finite and nonnegative. Each efficiency must be in
+(0, 1] and defaults to 1. Zero capacity preserves the original flows
+and adds four zero columns. Omit all storage options for the original CSV.
+
+The battery starts empty. Each hour, after direct use (`used_kwh`),
+charge from surplus up to free capacity divided by charge efficiency,
+or deliver up to stored energy times discharge efficiency to meet a
+shortfall. Surplus and deficit columns show what remains. Extra columns
+are in this order.
+
+- `charge_kwh` is wind sent to the battery before losses.
+- `discharge_kwh` is energy delivered to demand after losses.
+- `loss_kwh` includes both conversion losses.
+- `stored_kwh` is end-of-hour energy. The total row reports final storage.
+
+Each hour satisfies `previous storage + charge = stored + discharge + loss`.
+Calculations use fractions, with noninteger CSV values rounded to 12
+significant digits. The model ignores power limits, self-discharge,
+degradation and any target for final storage.
 
 AI coding tools assisted with implementation, tests and documentation.
 All sample values are invented for this example.

@@ -3,6 +3,7 @@
 import argparse
 import csv
 import sys
+from fractions import Fraction
 
 
 def match(source):
@@ -23,20 +24,70 @@ def match(source):
     return results
 
 
+def match_storage(source, capacity_kwh, charge_efficiency=1, discharge_efficiency=1):
+    """Return hourly flows and end-of-hour stored energy, starting empty."""
+    try:
+        capacity, eta_in, eta_out = (
+            Fraction(str(value))
+            for value in (capacity_kwh, charge_efficiency, discharge_efficiency)
+        )
+    except (ValueError, ZeroDivisionError) as error:
+        raise ValueError("storage parameters must be finite numbers") from error
+    if capacity < 0:
+        raise ValueError("capacity must be nonnegative")
+    if not (0 < eta_in <= 1 and 0 < eta_out <= 1):
+        raise ValueError("efficiencies must be in (0, 1]")
+
+    stored = Fraction(0)
+    results = []
+    for hour, used, surplus, deficit in match(source):
+        # Both charge and discharge are measured outside the battery.
+        charge = min(surplus, (capacity - stored) / eta_in)
+        discharge = min(deficit, stored * eta_out)
+        added = charge * eta_in
+        withdrawn = discharge / eta_out
+        stored += added - withdrawn
+        loss = (charge - added) + (withdrawn - discharge)
+        results.append((hour, used, surplus - charge, deficit - discharge,
+                        charge, discharge, loss, stored))
+    return results
+
+
+def csv_number(value):
+    return value.numerator if value.denominator == 1 else format(float(value), ".12g")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("input_csv")
+    parser.add_argument("--capacity-kwh", type=float, help="enable initially empty storage")
+    parser.add_argument("--charge-efficiency", type=float)
+    parser.add_argument("--discharge-efficiency", type=float)
     args = parser.parse_args()
+    storage = args.capacity_kwh is not None
+    efficiencies = (args.charge_efficiency, args.discharge_efficiency)
+    if not storage and any(value is not None for value in efficiencies):
+        parser.error("efficiencies require --capacity-kwh")
     try:
         with open(args.input_csv, encoding="utf-8-sig", newline="") as source:
-            rows = match(source)
+            if storage:
+                factors = [1 if value is None else value for value in efficiencies]
+                rows = match_storage(source, args.capacity_kwh, *factors)
+            else:
+                rows = match(source)
     except (OSError, ValueError, csv.Error) as error:
         parser.error(str(error))
 
     writer = csv.writer(sys.stdout, lineterminator="\n")
-    writer.writerow(["hour", "used_kwh", "surplus_kwh", "deficit_kwh"])
-    writer.writerows(rows)
-    writer.writerow(["total", *(sum(col) for col in list(zip(*rows))[1:])])
+    header = ["hour", "used_kwh", "surplus_kwh", "deficit_kwh"]
+    if storage:
+        header.extend(["charge_kwh", "discharge_kwh", "loss_kwh", "stored_kwh"])
+    writer.writerow(header)
+    writer.writerows(map(csv_number, row) for row in rows)
+    totals = [sum(col) for col in list(zip(*rows))[1:]]
+    if storage:
+        totals[-1] = rows[-1][-1]
+    writer.writerow(["total", *map(csv_number, totals)])
 
 
 if __name__ == "__main__":
