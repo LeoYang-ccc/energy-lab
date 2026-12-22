@@ -62,6 +62,40 @@ class StorageTests(unittest.TestCase):
             (1, 0, 0, 2, 0, 4, 4, 0),
         ])
 
+    def test_zero_power_in_each_direction(self):
+        data = HEADER + "0,10,0\n1,0,10"
+        blocked = match_storage(io.StringIO(data), 10, max_charge_kw=0)
+        self.assertEqual(blocked, [row + (0, 0, 0, 0) for row in match(io.StringIO(data))])
+        held = match_storage(io.StringIO(data), 10, max_discharge_kw=0)
+        self.assertEqual(held[-1], (1, 0, 0, 10, 0, 0, 0, 10))
+
+    def test_ac_limits_with_capacity_and_losses(self):
+        data = HEADER + "0,10,0\n1,10,0\n2,0,8\n3,0,8"
+        rows = match_storage(io.StringIO(data), 6, 0.8, 0.5,
+                             max_charge_kw=5, max_discharge_kw=2)
+        self.assertEqual(rows, [
+            (0, 0, 5, 0, 5, 0, 1, 4),
+            (1, 0, 7.5, 0, 2.5, 0, 0.5, 6),
+            (2, 0, 0, 6, 0, 2, 2, 2),
+            (3, 0, 0, 7, 0, 1, 1, 0),
+        ])
+
+    def test_invalid_power_limits(self):
+        for key in ("max_charge_kw", "max_discharge_kw"):
+            for value in (-0.1, True, float("nan"), float("inf"), "bad"):
+                with self.subTest(key=key, value=value), self.assertRaises(ValueError):
+                    match_storage(io.StringIO(HEADER + "0,0,0"), 1, **{key: value})
+
+    def test_power_requires_capacity(self):
+        for flag in ("--max-charge-kw", "--max-discharge-kw"):
+            result = subprocess.run(
+                [sys.executable, "-B", "wind_match.py", "sample.csv", flag, "0"],
+                cwd=Path(__file__).resolve().parent, text=True, capture_output=True,
+            )
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("--capacity-kwh", result.stderr.splitlines()[-1])
+            self.assertEqual(result.stdout, "")
+
     def test_invalid_parameters(self):
         for index in range(3):
             for value in [-1, None, True, float("nan"), float("inf")] + ([0, 1.1] if index else []):
@@ -73,8 +107,9 @@ class StorageTests(unittest.TestCase):
     def test_hourly_and_total_balance(self):
         pairs = [(w, d) for w in range(11) for d in range(11)]
         data = HEADER + "".join(f"{i},{w},{d}\n" for i, (w, d) in enumerate(pairs))
-        for capacity in (0, 2.5, 17):
-            rows = match_storage(io.StringIO(data), capacity, 0.83, 0.91)
+        for capacity, limits in [(0, {}), (2.5, {}), (17, {}),
+                                 (17, dict(max_charge_kw=1.5, max_discharge_kw=0.75))]:
+            rows = match_storage(io.StringIO(data), capacity, 0.83, 0.91, **limits)
             previous = 0
             total = 0
             for hour, used, surplus, deficit, charge, discharge, loss, stored in rows:
@@ -85,6 +120,9 @@ class StorageTests(unittest.TestCase):
                 self.assertGreaterEqual(min(used, surplus, deficit, charge, discharge, loss, stored), 0)
                 self.assertLessEqual(stored, capacity)
                 self.assertEqual(charge * discharge, 0)
+                if limits:
+                    self.assertLessEqual(charge, limits["max_charge_kw"])
+                    self.assertLessEqual(discharge, limits["max_discharge_kw"])
                 previous = stored
                 total += used + discharge + surplus + loss
             self.assertEqual(total + previous, sum(w for w, _ in pairs))
@@ -94,6 +132,9 @@ class StorageTests(unittest.TestCase):
             ([], "total,225,75,75"),
             (["--capacity-kwh", "40", "--charge-efficiency", "0.8",
               "--discharge-efficiency", "0.9"], "total,225,5,60.6,70,14.4,15.6,40"),
+            (["--capacity-kwh", "40", "--charge-efficiency", "0.8",
+              "--discharge-efficiency", "0.9", "--max-charge-kw", "10",
+              "--max-discharge-kw", "5"], "total,225,45,67.8,30,7.2,6.8,16"),
         ]:
             output = subprocess.check_output(
                 [sys.executable, "-B", "wind_match.py", "sample.csv", *flags],

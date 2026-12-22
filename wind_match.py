@@ -24,15 +24,20 @@ def match(source):
     return results
 
 
-def match_storage(source, capacity_kwh, charge_efficiency=1, discharge_efficiency=1):
+def match_storage(source, capacity_kwh, charge_efficiency=1, discharge_efficiency=1,
+                  *, max_charge_kw=None, max_discharge_kw=None):
     """Return hourly flows and end-of-hour stored energy, starting empty."""
     try:
         capacity, eta_in, eta_out = (
             Fraction(str(value))
             for value in (capacity_kwh, charge_efficiency, discharge_efficiency)
         )
+        charge_limit = None if max_charge_kw is None else Fraction(str(max_charge_kw))
+        discharge_limit = None if max_discharge_kw is None else Fraction(str(max_discharge_kw))
     except (ValueError, ZeroDivisionError) as error:
         raise ValueError("storage parameters must be finite numbers") from error
+    if any(limit is not None and limit < 0 for limit in (charge_limit, discharge_limit)):
+        raise ValueError("power limits must be nonnegative")
     if capacity < 0:
         raise ValueError("capacity must be nonnegative")
     if not (0 < eta_in <= 1 and 0 < eta_out <= 1):
@@ -44,6 +49,11 @@ def match_storage(source, capacity_kwh, charge_efficiency=1, discharge_efficienc
         # Both charge and discharge are measured outside the battery.
         charge = min(surplus, (capacity - stored) / eta_in)
         discharge = min(deficit, stored * eta_out)
+        # AC power (kW) times one hour gives the energy limit in kWh.
+        if charge_limit is not None:
+            charge = min(charge, charge_limit)
+        if discharge_limit is not None:
+            discharge = min(discharge, discharge_limit)
         added = charge * eta_in
         withdrawn = discharge / eta_out
         stored += added - withdrawn
@@ -63,16 +73,21 @@ def main():
     parser.add_argument("--capacity-kwh", type=float, help="enable initially empty storage")
     parser.add_argument("--charge-efficiency", type=float)
     parser.add_argument("--discharge-efficiency", type=float)
+    parser.add_argument("--max-charge-kw", type=float, help="AC input limit in kW")
+    parser.add_argument("--max-discharge-kw", type=float, help="AC output limit in kW")
     args = parser.parse_args()
     storage = args.capacity_kwh is not None
     efficiencies = (args.charge_efficiency, args.discharge_efficiency)
-    if not storage and any(value is not None for value in efficiencies):
-        parser.error("efficiencies require --capacity-kwh")
+    limits = (args.max_charge_kw, args.max_discharge_kw)
+    if not storage and any(value is not None for value in efficiencies + limits):
+        parser.error("efficiencies and power limits require --capacity-kwh")
     try:
         with open(args.input_csv, encoding="utf-8-sig", newline="") as source:
             if storage:
                 factors = [1 if value is None else value for value in efficiencies]
-                rows = match_storage(source, args.capacity_kwh, *factors)
+                rows = match_storage(source, args.capacity_kwh, *factors,
+                                     max_charge_kw=args.max_charge_kw,
+                                     max_discharge_kw=args.max_discharge_kw)
             else:
                 rows = match(source)
     except (OSError, ValueError, csv.Error) as error:

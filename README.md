@@ -43,7 +43,7 @@ later demand. Of 300 kWh generated, 239.4 serve demand, 5 remain surplus,
 15.6 are lost and 40 remain stored.
 
 In Python, call `match_storage(source, capacity_kwh, charge_efficiency=1,
-discharge_efficiency=1)` with the same CSV stream as `match(source)`.
+discharge_efficiency=1, *, max_charge_kw=None, max_discharge_kw=None)` with the same CSV stream as `match(source)`.
 Capacity must be finite and nonnegative. Each efficiency must be in
 (0, 1] and defaults to 1. Zero capacity preserves the original flows
 and adds four zero columns. Omit all storage options for the original CSV.
@@ -61,8 +61,28 @@ are in this order.
 
 Each hour satisfies `previous storage + charge = stored + discharge + loss`.
 Calculations use fractions, with noninteger CSV values rounded to 12
-significant digits. The model ignores power limits, self-discharge,
+significant digits. The model ignores self-discharge,
 degradation and any target for final storage.
+
+## Limit charging and discharging independently
+
+Repeat the 40 kWh example with a 10 kW AC input limit before charging
+losses and a 5 kW AC output limit after discharge losses.
+
+```sh
+python wind_match.py sample.csv --capacity-kwh 40 --charge-efficiency 0.8 --discharge-efficiency 0.9 --max-charge-kw 10 --max-discharge-kw 5
+```
+
+Each limit multiplies by 1 h to cap the corresponding hourly energy
+alongside the capacity and efficiency constraints. Both flags require
+`--capacity-kwh`. Each accepts a finite nonnegative value. Zero blocks
+that direction. Omit either flag (Python default `None`) to leave that
+direction unlimited by power.
+
+The final row is `total,225,45,67.8,30,7.2,6.8,16`. Hour 0 stores
+8 kWh. Hours 2 and 3 deliver 5 and 2.2 kWh respectively. Compared with
+the unlimited example, unmet demand rises from 60.6 to 67.8 kWh and
+final storage falls from 40 to 16 kWh.
 
 AI coding tools assisted with implementation, tests and documentation.
 All sample values are invented for this example.
