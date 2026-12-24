@@ -4,7 +4,7 @@ import sys
 import unittest
 from pathlib import Path
 
-from wind_match import match, match_storage
+from wind_match import match, match_storage, summarize
 
 
 HEADER = "hour,wind_kw,load_kw\n"
@@ -40,6 +40,42 @@ class WindTests(unittest.TestCase):
 
 
 class StorageTests(unittest.TestCase):
+    def test_initial_empty_and_full(self):
+        data = HEADER + "0,4,0\n1,0,6"
+        self.assertEqual(match_storage(io.StringIO(data), 4, initial_kwh=0),
+                         match_storage(io.StringIO(data), 4))
+        self.assertEqual(match_storage(io.StringIO(data), 4, initial_kwh=4), [
+            (0, 0, 4, 0, 0, 0, 0, 4),
+            (1, 0, 0, 2, 0, 4, 0, 0),
+        ])
+
+    def test_invalid_initial_energy(self):
+        for value in (-0.1, 4.01, True, None, "bad", "nan", "inf", "-inf"):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                match_storage(io.StringIO(HEADER + "0,0,0"), 4, initial_kwh=value)
+        with self.assertRaises(ValueError):
+            match_storage(io.StringIO(HEADER + "0,0,0"), 0, initial_kwh=1)
+
+    def test_split_at_midnight(self):
+        def run(pairs, initial):
+            data = HEADER + "".join(f"{i},{w},{d}\n" for i, (w, d) in enumerate(pairs))
+            return match_storage(io.StringIO(data), 10, 0.8, 0.9, initial_kwh=initial,
+                                 max_charge_kw=5, max_discharge_kw=2)
+
+        pairs = [(1, 1)] * 22 + [(9, 0), (0, 6), (0, 5), (7, 1)]
+        whole = run(pairs, 2)
+        first = run(pairs[:24], 2)
+        second = run(pairs[24:], first[-1][-1])
+        self.assertEqual([row[1:] for row in first + second], [row[1:] for row in whole])
+        a, b = summarize(first), summarize(second)
+        combined = [x + y for x, y in zip(a[:-1], b[:-1])] + [b[-1]]
+        self.assertEqual(combined, summarize(whole))
+        used, surplus, deficit, charge, discharge, loss, final = combined
+        self.assertEqual((charge, discharge), (10, 4))
+        self.assertEqual(sum(w for w, _ in pairs), used + surplus + charge)
+        self.assertEqual(2 + charge, discharge + loss + final)
+        self.assertEqual(sum(d for _, d in pairs), used + discharge + deficit)
+
     def test_zero_capacity(self):
         data = HEADER + "0,10,0\n1,0,10"
         rows = match_storage(io.StringIO(data), 0, 0.8, 0.9)
@@ -86,8 +122,8 @@ class StorageTests(unittest.TestCase):
                 with self.subTest(key=key, value=value), self.assertRaises(ValueError):
                     match_storage(io.StringIO(HEADER + "0,0,0"), 1, **{key: value})
 
-    def test_power_requires_capacity(self):
-        for flag in ("--max-charge-kw", "--max-discharge-kw"):
+    def test_storage_options_require_capacity(self):
+        for flag in ("--max-charge-kw", "--max-discharge-kw", "--initial-kwh"):
             result = subprocess.run(
                 [sys.executable, "-B", "wind_match.py", "sample.csv", flag, "0"],
                 cwd=Path(__file__).resolve().parent, text=True, capture_output=True,
@@ -130,6 +166,7 @@ class StorageTests(unittest.TestCase):
     def test_sample_cli(self):
         for flags, expected in [
             ([], "total,225,75,75"),
+            (["--capacity-kwh", "40", "--initial-kwh", "40"], "total,225,35,35,40,40,0,40"),
             (["--capacity-kwh", "40", "--charge-efficiency", "0.8",
               "--discharge-efficiency", "0.9"], "total,225,5,60.6,70,14.4,15.6,40"),
             (["--capacity-kwh", "40", "--charge-efficiency", "0.8",

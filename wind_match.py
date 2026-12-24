@@ -25,13 +25,14 @@ def match(source):
 
 
 def match_storage(source, capacity_kwh, charge_efficiency=1, discharge_efficiency=1,
-                  *, max_charge_kw=None, max_discharge_kw=None):
-    """Return hourly flows and end-of-hour stored energy, starting empty."""
+                  *, initial_kwh=0, max_charge_kw=None, max_discharge_kw=None):
+    """Return hourly flows and end-of-hour stored energy, starting with initial_kwh stored."""
     try:
         capacity, eta_in, eta_out = (
             Fraction(str(value))
             for value in (capacity_kwh, charge_efficiency, discharge_efficiency)
         )
+        stored = Fraction(str(initial_kwh))
         charge_limit = None if max_charge_kw is None else Fraction(str(max_charge_kw))
         discharge_limit = None if max_discharge_kw is None else Fraction(str(max_discharge_kw))
     except (ValueError, ZeroDivisionError) as error:
@@ -43,7 +44,9 @@ def match_storage(source, capacity_kwh, charge_efficiency=1, discharge_efficienc
     if not (0 < eta_in <= 1 and 0 < eta_out <= 1):
         raise ValueError("efficiencies must be in (0, 1]")
 
-    stored = Fraction(0)
+    if not 0 <= stored <= capacity:
+        raise ValueError("initial energy must be between zero and capacity")
+
     results = []
     for hour, used, surplus, deficit in match(source):
         # Both charge and discharge are measured outside the battery.
@@ -63,6 +66,14 @@ def match_storage(source, capacity_kwh, charge_efficiency=1, discharge_efficienc
     return results
 
 
+def summarize(rows):
+    """Sum flows but carry only the last end-of-hour inventory."""
+    totals = [sum(col) for col in list(zip(*rows))[1:]]
+    if len(rows[0]) == 8:
+        totals[-1] = rows[-1][-1]
+    return totals
+
+
 def csv_number(value):
     return value.numerator if value.denominator == 1 else format(float(value), ".12g")
 
@@ -70,7 +81,8 @@ def csv_number(value):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("input_csv")
-    parser.add_argument("--capacity-kwh", type=float, help="enable initially empty storage")
+    parser.add_argument("--capacity-kwh", type=float, help="enable storage")
+    parser.add_argument("--initial-kwh", help="energy already stored in kWh (default: 0)")
     parser.add_argument("--charge-efficiency", type=float)
     parser.add_argument("--discharge-efficiency", type=float)
     parser.add_argument("--max-charge-kw", type=float, help="AC input limit in kW")
@@ -79,13 +91,14 @@ def main():
     storage = args.capacity_kwh is not None
     efficiencies = (args.charge_efficiency, args.discharge_efficiency)
     limits = (args.max_charge_kw, args.max_discharge_kw)
-    if not storage and any(value is not None for value in efficiencies + limits):
-        parser.error("efficiencies and power limits require --capacity-kwh")
+    if not storage and any(value is not None for value in efficiencies + limits + (args.initial_kwh,)):
+        parser.error("storage options require --capacity-kwh")
     try:
         with open(args.input_csv, encoding="utf-8-sig", newline="") as source:
             if storage:
                 factors = [1 if value is None else value for value in efficiencies]
                 rows = match_storage(source, args.capacity_kwh, *factors,
+                                     initial_kwh=0 if args.initial_kwh is None else args.initial_kwh,
                                      max_charge_kw=args.max_charge_kw,
                                      max_discharge_kw=args.max_discharge_kw)
             else:
@@ -99,10 +112,7 @@ def main():
         header.extend(["charge_kwh", "discharge_kwh", "loss_kwh", "stored_kwh"])
     writer.writerow(header)
     writer.writerows(map(csv_number, row) for row in rows)
-    totals = [sum(col) for col in list(zip(*rows))[1:]]
-    if storage:
-        totals[-1] = rows[-1][-1]
-    writer.writerow(["total", *map(csv_number, totals)])
+    writer.writerow(["total", *map(csv_number, summarize(rows))])
 
 
 if __name__ == "__main__":

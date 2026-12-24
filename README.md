@@ -43,12 +43,12 @@ later demand. Of 300 kWh generated, 239.4 serve demand, 5 remain surplus,
 15.6 are lost and 40 remain stored.
 
 In Python, call `match_storage(source, capacity_kwh, charge_efficiency=1,
-discharge_efficiency=1, *, max_charge_kw=None, max_discharge_kw=None)` with the same CSV stream as `match(source)`.
+discharge_efficiency=1, *, initial_kwh=0, max_charge_kw=None, max_discharge_kw=None)` with the same CSV stream as `match(source)`.
 Capacity must be finite and nonnegative. Each efficiency must be in
 (0, 1] and defaults to 1. Zero capacity preserves the original flows
 and adds four zero columns. Omit all storage options for the original CSV.
 
-The battery starts empty. Each hour, after direct use (`used_kwh`),
+By default the battery starts empty. Each hour, after direct use (`used_kwh`),
 charge from surplus up to free capacity divided by charge efficiency,
 or deliver up to stored energy times discharge efficiency to meet a
 shortfall. Surplus and deficit columns show what remains. Extra columns
@@ -83,6 +83,38 @@ The final row is `total,225,45,67.8,30,7.2,6.8,16`. Hour 0 stores
 8 kWh. Hours 2 and 3 deliver 5 and 2.2 kWh respectively. Compared with
 the unlimited example, unmet demand rises from 60.6 to 67.8 kWh and
 final storage falls from 40 to 16 kWh.
+
+## Carry stored energy across midnight
+
+Use `--initial-kwh` with `--capacity-kwh` or pass `initial_kwh` in Python.
+The initial energy must be finite and between zero and capacity, inclusive.
+It is already inside the battery, so charging losses have already occurred.
+Restart the hour index at zero for each input file.
+
+For example, simulate the last hour of one day and the first hour of the
+next. Run this Python snippet from the repository root.
+
+```python
+from io import StringIO
+from wind_match import match_storage
+
+header = "hour,wind_kw,load_kw\n"
+settings = dict(capacity_kwh=40, charge_efficiency=0.8, discharge_efficiency=0.9)
+evening = match_storage(StringIO(header + "0,20,0"), **settings)
+morning = match_storage(StringIO(header + "0,0,18"), initial_kwh=evening[-1][-1], **settings)
+print(evening[-1][-1], *map(float, morning[0][1:]))
+```
+
+Expected output is `16 0.0 0.0 3.6 0.0 14.4 1.6 0.0`. The second
+period has zero wind. Its 16 kWh opening inventory serves 14.4 kWh of
+demand and loses 1.6 kWh in conversion, leaving 3.6 kWh unmet.
+
+For each period, wind equals direct use plus surplus plus charge.
+Opening inventory plus charge equals discharge plus losses plus closing
+inventory. When combining periods, add the six flow columns and keep
+only the last closing inventory. For exact continuation, pass the Python
+value directly as above. Copying `stored_kwh` from CSV can introduce
+rounding error.
 
 AI coding tools assisted with implementation, tests and documentation.
 All sample values are invented for this example.
