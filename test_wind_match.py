@@ -1,7 +1,9 @@
+import csv
 import io
 import subprocess
 import sys
 import unittest
+from fractions import Fraction
 from pathlib import Path
 
 from wind_match import match, match_storage, summarize
@@ -123,9 +125,10 @@ class StorageTests(unittest.TestCase):
                     match_storage(io.StringIO(HEADER + "0,0,0"), 1, **{key: value})
 
     def test_storage_options_require_capacity(self):
-        for flag in ("--max-charge-kw", "--max-discharge-kw", "--initial-kwh"):
+        for flags in (["--max-charge-kw", "0"], ["--max-discharge-kw", "0"],
+                      ["--initial-kwh", "0"], ["--exact-stored-kwh"]):
             result = subprocess.run(
-                [sys.executable, "-B", "wind_match.py", "sample.csv", flag, "0"],
+                [sys.executable, "-B", "wind_match.py", "sample.csv", *flags],
                 cwd=Path(__file__).resolve().parent, text=True, capture_output=True,
             )
             self.assertEqual(result.returncode, 2)
@@ -162,6 +165,44 @@ class StorageTests(unittest.TestCase):
                 previous = stored
                 total += used + discharge + surplus + loss
             self.assertEqual(total + previous, sum(w for w, _ in pairs))
+
+    def sample_rows(self, *flags):
+        output = subprocess.check_output(
+            [sys.executable, "-B", "wind_match.py", "sample.csv", *flags],
+            cwd=Path(__file__).resolve().parent, text=True,
+        )
+        return list(csv.reader(io.StringIO(output)))
+
+    def test_exact_full_capacity_cli(self):
+        capacity = "1.234567890126789"
+        flags = ("--capacity-kwh", capacity)
+        rounded = self.sample_rows(*flags)
+        exact = self.sample_rows(*flags, "--exact-stored-kwh")
+        self.assertEqual(rounded[0], exact[0])
+        self.assertEqual([r[:-1] for r in rounded], [r[:-1] for r in exact])
+        self.assertGreater(Fraction(rounded[-1][-1]), Fraction(capacity))
+        closing = exact[-1][-1]
+        self.assertEqual(Fraction(closing), Fraction(capacity))
+        self.assertEqual(exact[-2][-1], closing)
+        resumed = self.sample_rows(*flags, "--initial-kwh", closing, "--exact-stored-kwh")
+        self.assertEqual(resumed[1][-1], closing)
+
+    def test_exact_cli_continuation(self):
+        flags = ("--capacity-kwh", "200", "--max-charge-kw", "0",
+                 "--discharge-efficiency", "0.9", "--exact-stored-kwh")
+        first = self.sample_rows(*flags, "--initial-kwh", "200")
+        self.assertEqual(first[-1][-1], "350/3")
+        second = self.sample_rows(*flags, "--initial-kwh", first[-1][-1])
+        self.assertEqual(second[-1][-1], "100/3")
+
+        sample = Path(__file__).with_name("sample.csv").read_text(encoding="utf-8")
+        pairs = [line.split(",", 1)[1] for line in sample.splitlines()[1:]]
+        data = HEADER + "".join(f"{i},{pair}\n" for i, pair in enumerate(pairs * 2))
+        continuous = match_storage(io.StringIO(data), 200, discharge_efficiency=0.9,
+                                   initial_kwh=200, max_charge_kw=0)
+        split = first[1:-1] + second[1:-1]
+        self.assertEqual([Fraction(r[-1]) for r in split], [r[-1] for r in continuous])
+        self.assertEqual(200, sum(r[5] + r[6] for r in continuous) + Fraction(second[-1][-1]))
 
     def test_sample_cli(self):
         for flags, expected in [

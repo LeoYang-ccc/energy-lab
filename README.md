@@ -60,7 +60,7 @@ are in this order.
 - `stored_kwh` is end-of-hour energy. The total row reports final storage.
 
 Each hour satisfies `previous storage + charge = stored + discharge + loss`.
-Calculations use fractions, with noninteger CSV values rounded to 12
+Calculations use fractions. By default, noninteger CSV values are rounded to 12
 significant digits. The model ignores self-discharge,
 degradation and any target for final storage.
 
@@ -112,9 +112,25 @@ demand and loses 1.6 kWh in conversion, leaving 3.6 kWh unmet.
 For each period, wind equals direct use plus surplus plus charge.
 Opening inventory plus charge equals discharge plus losses plus closing
 inventory. When combining periods, add the six flow columns and keep
-only the last closing inventory. For exact continuation, pass the Python
-value directly as above. Copying `stored_kwh` from CSV can introduce
-rounding error.
+only the last closing inventory. In Python, pass the closing value directly
+as above.
+
+For exact CLI continuation, add `--exact-stored-kwh` and copy the final
+`stored_kwh` field verbatim into the next run's `--initial-kwh`. This
+option requires `--capacity-kwh`. It writes hourly and final storage as
+integers or fractions, keeping the same columns and flow rounding.
+Default CSV rounding can put a full battery slightly above capacity.
+
+For example, run the sample twice with charging disabled and 90% discharge
+efficiency. Each period delivers 75 kWh and draws 250/3 kWh from storage.
+
+```sh
+python wind_match.py sample.csv --capacity-kwh 200 --max-charge-kw 0 --discharge-efficiency 0.9 --initial-kwh 200 --exact-stored-kwh
+python wind_match.py sample.csv --capacity-kwh 200 --max-charge-kw 0 --discharge-efficiency 0.9 --initial-kwh 350/3 --exact-stored-kwh
+```
+
+The first period ends at `350/3` kWh and the second at `100/3` kWh.
+Keep the fraction as text when transferring it between runs.
 
 AI coding tools assisted with implementation, tests and documentation.
 All sample values are invented for this example.

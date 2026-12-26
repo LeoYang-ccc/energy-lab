@@ -83,6 +83,8 @@ def main():
     parser.add_argument("input_csv")
     parser.add_argument("--capacity-kwh", type=float, help="enable storage")
     parser.add_argument("--initial-kwh", help="energy already stored in kWh (default: 0)")
+    parser.add_argument("--exact-stored-kwh", action="store_true",
+                        help="write stored_kwh as an integer or fraction for --initial-kwh")
     parser.add_argument("--charge-efficiency", type=float)
     parser.add_argument("--discharge-efficiency", type=float)
     parser.add_argument("--max-charge-kw", type=float, help="AC input limit in kW")
@@ -91,7 +93,8 @@ def main():
     storage = args.capacity_kwh is not None
     efficiencies = (args.charge_efficiency, args.discharge_efficiency)
     limits = (args.max_charge_kw, args.max_discharge_kw)
-    if not storage and any(value is not None for value in efficiencies + limits + (args.initial_kwh,)):
+    options = efficiencies + limits + (args.initial_kwh,)
+    if not storage and (args.exact_stored_kwh or any(value is not None for value in options)):
         parser.error("storage options require --capacity-kwh")
     try:
         with open(args.input_csv, encoding="utf-8-sig", newline="") as source:
@@ -111,8 +114,14 @@ def main():
     if storage:
         header.extend(["charge_kwh", "discharge_kwh", "loss_kwh", "stored_kwh"])
     writer.writerow(header)
-    writer.writerows(map(csv_number, row) for row in rows)
-    writer.writerow(["total", *map(csv_number, summarize(rows))])
+
+    def format_row(values):
+        if args.exact_stored_kwh:
+            return [*map(csv_number, values[:-1]), str(values[-1])]
+        return list(map(csv_number, values))
+
+    writer.writerows(format_row(row) for row in rows)
+    writer.writerow(["total", *format_row(summarize(rows))])
 
 
 if __name__ == "__main__":
